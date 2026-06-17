@@ -74,6 +74,53 @@ else:
             
     is_mock = True
 
+# --- 位置推定（加速度を速度→位置に二重積分）を行う ---
+if 'pos_x' not in st.session_state:
+    st.session_state.pos_x = 300.0  # マップの中心（ピクセル）初期値
+    st.session_state.pos_y = 250.0
+    st.session_state.vel_x = 0.0
+    st.session_state.vel_y = 0.0
+    st.session_state.last_update_time = time.time()
+
+try:
+    now_ts = time.time()
+    dt = now_ts - st.session_state.last_update_time
+    if dt <= 0 or dt > 5.0:
+        dt = 0.1
+    st.session_state.last_update_time = now_ts
+
+    # 加速度データはおおよそG単位で入ってくる想定（accel_y に 1g の重力成分あり）
+    g = 9.80665
+    # 重力成分を取り除くために accel_y から 1.0 を引く（簡易補正）
+    ax_m = accel_x * g
+    ay_m = (accel_y - 1.0) * g
+
+    # スパイク防止のためクリッピング
+    max_a = 30.0
+    ax_m = max(-max_a, min(max_a, ax_m))
+    ay_m = max(-max_a, min(max_a, ay_m))
+
+    # 速度更新（v = v + a * dt）
+    st.session_state.vel_x += ax_m * dt
+    st.session_state.vel_y += ay_m * dt
+
+    # 過度なドリフトを抑えるための減衰
+    damping = 0.98
+    st.session_state.vel_x *= damping
+    st.session_state.vel_y *= damping
+
+    # メートル→ピクセル換算（調整可）
+    PIXELS_PER_M = 50.0
+    st.session_state.pos_x += st.session_state.vel_x * dt * PIXELS_PER_M
+    st.session_state.pos_y += st.session_state.vel_y * dt * PIXELS_PER_M
+
+    # 画像サイズに合わせてクランプ（hinode_map.png の想定サイズ：600x500）
+    st.session_state.pos_x = max(0, min(600, st.session_state.pos_x))
+    st.session_state.pos_y = max(0, min(500, st.session_state.pos_y))
+except Exception:
+    # 位置推定で問題が起きても表示に影響を与えないようにする
+    pass
+
 magnitude = np.sqrt(accel_x**2 + accel_y**2 + accel_z**2)
 
 if magnitude >= 2.5 or noise >= 90.0:
@@ -189,7 +236,16 @@ else:
                     draw_bg.line((0, 250, 600, 250), fill="white", width=5)
                 
                 draw = ImageDraw.Draw(img)
-                current_x, current_y = location_coords.get(location, (50, 50))
+                # ボタン入力があればそのエリアにスナップ
+                if (btn_a == 1) or (btn_b == 1):
+                    snap = location_coords.get(location)
+                    if snap:
+                        st.session_state.pos_x = float(snap[0])
+                        st.session_state.pos_y = float(snap[1])
+
+                # 推定位置をマップ上のポインター座標として使用
+                current_x = int(st.session_state.pos_x)
+                current_y = int(st.session_state.pos_y)
                 
                 r_outer = 20
                 r_inner = 15
